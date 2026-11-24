@@ -398,8 +398,13 @@ impl App {
                     // The wheel scrolls whatever has focus, like j/k.
                     Event::Mouse(m) if m.kind == MouseEventKind::ScrollDown => self.on_key(KeyCode::Down.into()),
                     Event::Mouse(m) if m.kind == MouseEventKind::ScrollUp => self.on_key(KeyCode::Up.into()),
-                    Event::Mouse(m) if m.kind == MouseEventKind::ScrollLeft => self.on_key(KeyCode::Left.into()),
-                    Event::Mouse(m) if m.kind == MouseEventKind::ScrollRight => self.on_key(KeyCode::Right.into()),
+                    // Sideways, code views scroll themselves; elsewhere it's h/l.
+                    Event::Mouse(m) if matches!(m.kind, MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight) => {
+                        if !self.on_mouse(m) {
+                            let right = m.kind == MouseEventKind::ScrollRight;
+                            self.on_key(if right { KeyCode::Right } else { KeyCode::Left }.into())
+                        }
+                    }
                     Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                         if !self.on_mouse(m) {
                             self.on_click(Position::new(m.column, m.row))

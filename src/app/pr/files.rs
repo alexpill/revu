@@ -8,7 +8,7 @@ use crate::gh::model::{ChangedFile, PrDetail, Thread};
 use crate::gh::mutation::Mutation;
 use crate::highlight::{Highlighter, StyledLine};
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::{Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -20,6 +20,8 @@ const DEL_BG: Color = Color::Rgb(62, 26, 30);
 const THREAD_BG: Color = Color::Rgb(28, 30, 40);
 /// "1234 1234 + " before the code.
 const GUTTER: usize = 12;
+/// Columns per notch of a sideways wheel.
+pub const WHEEL_X: usize = 4;
 
 const GENERATED: &[&str] = &[
     "Cargo.lock",
@@ -92,6 +94,8 @@ pub struct FilesView {
     scroll: usize,
     /// First code column shown when lines aren't wrapped.
     hscroll: usize,
+    /// The wheel scrolled sideways: leave the view there until a key other than up/down.
+    hfree: bool,
     wrap: bool,
     hide_list: bool,
     split: ui::Split,
@@ -120,6 +124,7 @@ impl FilesView {
             col: 0,
             scroll: 0,
             hscroll: 0,
+            hfree: false,
             wrap: false,
             hide_list: false,
             split: ui::Split::default(),
@@ -256,6 +261,7 @@ impl FilesView {
             let w = self.seg_w();
             self.col = s * w + self.col % w;
         }
+        self.hfree &= vertical(&k);
         outcome
     }
 
@@ -475,9 +481,23 @@ impl FilesView {
         }
     }
 
-    /// The border between the list and the diff.
+    /// The border between the list and the diff, and the sideways wheel.
     pub fn on_mouse(&mut self, m: MouseEvent) -> bool {
-        !self.hide_list && self.split.on_mouse(m)
+        match m.kind {
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                if let Some(f) = self.files.get(self.sel).filter(|_| !self.wrap) {
+                    let max = f.lines.iter().map(|l| cells(&l.text)).max().unwrap_or(0);
+                    self.hscroll = match m.kind {
+                        MouseEventKind::ScrollRight => self.hscroll + WHEEL_X,
+                        _ => self.hscroll.saturating_sub(WHEEL_X),
+                    }
+                    .min(max.saturating_sub(self.code_w));
+                    self.hfree = true;
+                }
+                true
+            }
+            _ => !self.hide_list && self.split.on_mouse(m),
+        }
     }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect, detail: Option<&PrDetail>, hl: &Highlighter) {
@@ -644,7 +664,7 @@ impl FilesView {
             self.cursor = r;
         }
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
-        if !self.wrap && self.current_line().is_some() {
+        if !self.wrap && !self.hfree && self.current_line().is_some() {
             let col = self.col.min(self.line_chars().len());
             if col < self.hscroll {
                 self.hscroll = col;
@@ -671,7 +691,12 @@ impl FilesView {
                 let mut line = match row {
                     Row::Line(i, s) => {
                         let start = s * self.code_w + self.hscroll;
-                        let cursor = is_cursor.then(|| self.col.saturating_sub(start));
+                        let col = self.col.min(cells(&file.lines[*i].text));
+                        // Off screen while the wheel scrolled away from it.
+                        let cursor = is_cursor
+                            .then(|| col.checked_sub(start))
+                            .flatten()
+                            .filter(|&c| c < self.code_w);
                         diff_line(&file.lines[*i], &styled[*i], cursor, *s == 0, start, self.code_w)
                     }
                     Row::Thread(_, _, l) => {
@@ -748,8 +773,23 @@ fn diff_line(
     }
 }
 
+/// Up/down motions (the vertical wheel among them) leave a sideways-scrolled
+/// view where it is; any other key brings it back to the cursor.
+pub fn vertical(k: &KeyEvent) -> bool {
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    matches!(
+        k.code,
+        KeyCode::Char('j' | 'k' | 'g' | 'G') | KeyCode::Up | KeyCode::Down
+    ) || ctrl && matches!(k.code, KeyCode::Char('d' | 'u'))
+}
+
+/// Display width of a raw line, tabs expanded.
+pub fn cells(s: &str) -> usize {
+    s.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
 /// The cells `start..start + len` of a styled line.
-fn slice(spans: &[Span<'static>], start: usize, len: usize) -> Vec<Span<'static>> {
+pub fn slice(spans: &[Span<'static>], start: usize, len: usize) -> Vec<Span<'static>> {
     let end = start.saturating_add(len);
     let mut pos = 0;
     let mut out = Vec::new();

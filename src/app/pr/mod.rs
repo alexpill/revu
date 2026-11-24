@@ -30,8 +30,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("Tab", "files: switch list / diff"),
     ("Ctrl-e", "files: hide / show the list"),
     ("< > / drag border", "resize the panes"),
-    ("Alt-z", "diff: wrap long lines (else they scroll sideways)"),
-    ("click / wheel", "tab, file, cursor / scroll"),
+    ("Alt-z", "diff, buffer: wrap long lines (else they scroll sideways)"),
+    ("click / wheel", "tab, file, cursor / scroll (sideways too)"),
     ("[ ]", "previous / next file"),
     ("{ }", "previous / next hunk"),
     ("h/l w/b 0/$", "move in line"),
@@ -708,7 +708,8 @@ impl PrScreen {
         match (self.tab, &mut self.files) {
             (0, _) => self.side.on_mouse(m),
             (FILES_TAB, Some(Ok(view))) => view.on_mouse(m),
-            _ => false,
+            (FILES_TAB, _) => false,
+            (t, _) => self.buffers[t - FIRST_BUFFER].on_mouse(m),
         }
     }
 

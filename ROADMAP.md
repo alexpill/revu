@@ -29,8 +29,8 @@ the current version are listed at the end.
 ## Review experience
 
 - [ ] Side-by-side diff mode.
-- [x] Horizontal scrolling and line wrap (`Alt-z`) in the diff; the code
-      buffers still cut long lines.
+- [x] Horizontal scrolling (keys and sideways wheel) and line wrap
+      (`Alt-z`) in the diff and the code buffers.
 - [x] Hide the file list (`Ctrl-e`).
 - [x] Resize the panes by dragging their border with the mouse, or with `<` `>`.
 - [ ] **Mouse range selection in the diff**: dragging over lines selects
