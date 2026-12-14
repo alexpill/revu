@@ -130,6 +130,10 @@ pub struct PrScreen {
     key: Key,
     detail: Option<Result<PrDetail, String>>,
     files: Option<Result<FilesView, String>>,
+    /// Requests for `detail` and `files` sent so far, and the number of the one
+    /// shown for each: a reload answering after a later one (slow, retried) is stale.
+    loads: u64,
+    shown: (u64, u64),
     buffers: Vec<Buffer>,
     tab: usize,
     conv_scroll: u16,
@@ -159,10 +163,12 @@ pub struct PrScreen {
 
 impl PrScreen {
     pub fn open(key: Key, ctx: &mut Ctx) -> Self {
-        let s = Self {
+        let mut s = Self {
             key,
             detail: None,
             files: None,
+            loads: 0,
+            shown: (0, 0),
             buffers: Vec::new(),
             tab: 0,
             conv_scroll: 0,
@@ -191,16 +197,21 @@ impl PrScreen {
         s
     }
 
-    fn load(&self, ctx: &mut Ctx) {
-        let key = self.key;
+    fn load(&mut self, ctx: &mut Ctx) {
+        let (key, n) = (self.key, self.next_load());
         let (owner, name) = ctx.owner_name(key.0);
-        ctx.spawn(move || Msg::Pr(key, gh::pr(&owner, &name, key.1)));
+        ctx.spawn(move || Msg::Pr(key, n, gh::pr(&owner, &name, key.1)));
     }
 
-    fn load_files(&self, ctx: &mut Ctx) {
-        let key = self.key;
+    fn load_files(&mut self, ctx: &mut Ctx) {
+        let (key, n) = (self.key, self.next_load());
         let (owner, name) = ctx.owner_name(key.0);
-        ctx.spawn(move || Msg::Files(key, gh::pr_files(&owner, &name, key.1)));
+        ctx.spawn(move || Msg::Files(key, n, gh::pr_files(&owner, &name, key.1)));
+    }
+
+    fn next_load(&mut self) -> u64 {
+        self.loads += 1;
+        self.loads
     }
 
     fn detail(&self) -> Option<&PrDetail> {
@@ -489,16 +500,22 @@ impl PrScreen {
 
     pub fn on_msg(&mut self, msg: Msg, ctx: &mut Ctx) -> Option<Msg> {
         match msg {
-            Msg::Pr(key, r) if key == self.key => {
+            Msg::Pr(key, n, _) if key == self.key && n < self.shown.0 => {}
+            Msg::Files(key, n, _) if key == self.key && n < self.shown.1 => {}
+            Msg::Pr(key, n, r) if key == self.key => {
+                self.shown.0 = n;
                 // shortcut: a reload already in flight when S was pressed clears this early; fine, the next one is right.
                 ctx.submitting.retain(|k| *k != key);
                 self.detail = Some(r.map_err(|e| e.to_string()));
             }
-            Msg::Files(key, r) if key == self.key => match (r, &mut self.files) {
-                (Ok((files, viewed)), Some(Ok(view))) => view.replace(files::entries(files, &viewed)),
-                (Ok((files, viewed)), slot) => *slot = Some(Ok(FilesView::new(files::entries(files, &viewed)))),
-                (Err(e), slot) => *slot = Some(Err(e.to_string())),
-            },
+            Msg::Files(key, n, r) if key == self.key => {
+                self.shown.1 = n;
+                match (r, &mut self.files) {
+                    (Ok((files, viewed)), Some(Ok(view))) => view.replace(files::entries(files, &viewed)),
+                    (Ok((files, viewed)), slot) => *slot = Some(Ok(FilesView::new(files::entries(files, &viewed)))),
+                    (Err(e), slot) => *slot = Some(Err(e.to_string())),
+                }
+            }
             Msg::Fetched(key, r) if key == self.key => {
                 if let Err(e) = r {
                     ctx.error(format!("local fetch failed, using the API: {e}"));
