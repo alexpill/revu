@@ -57,8 +57,8 @@ the current version are listed at the end.
       Vim-like editor" section then land everywhere at once.
 - [ ] Edit your own comments; suggestion blocks; reactions.
 - [ ] Delete PR-level (issue) comments; review comments can be deleted already.
-- [ ] Filter threads by author (e.g. hide or show only bot reviews), jump
-      between unresolved threads.
+- [x] Jump between unresolved threads (`(` `)`, across files).
+- [ ] Filter threads by author (e.g. hide or show only bot reviews).
 - [ ] **Optimistic comments, like the viewed toggle.** Adding, replying to,
       deleting and resolving comments should update the screen at once
       (a new comment shows as "sending", a deleted one disappears) while the

@@ -165,6 +165,8 @@ Press `?` anywhere for the keys of the current screen, grouped by section;
 | `o` | open in browser |
 | `M` | actions on the PR or issue: labels, assignees, reviewers, ready / draft, merge (see below) |
 | `Ctrl-r` | refresh |
+| `Esc` | clear the text filter |
+| `q` / `Q` | quit |
 
 **Pull request**
 
@@ -175,16 +177,16 @@ Press `?` anywhere for the keys of the current screen, grouped by section;
 | `Ctrl-e` | files: hide or show the file list |
 | `<` `>` | resize the panes (file list, conversation sidebar); or drag the border with the mouse |
 | `Alt-z` | diff: wrap long lines (otherwise moving along a line scrolls sideways) |
-| `[` `]` / `{` `}` | previous / next file, hunk |
+| `[` `]` / `{` `}` / `(` `)` | previous / next file, hunk, unresolved thread (across files) |
 | `Space` | toggle viewed and move to the next unviewed file |
-| `j/k h/l w/b 0/$ gg/G Ctrl-d/u` | move |
+| `j/k h/l w/b 0/$ gg/G Ctrl-d/u` | move (`PageUp`/`PageDown` too, here and in the lists) |
 | `v`, then `c` | comment on a line or a range (pending review) |
 | `r` / `R` | on a thread: reply / resolve or unresolve |
 | `D` | on a comment: delete it (a pending one, or one of yours), after confirming with `y` |
 | `z` | unfold a generated file |
 | `gd` `gr` `K` | definition, references, hover |
 | `Ctrl-p` | open any file of the PR head |
-| `/` `n` `N` | search in a buffer |
+| `/` `n` `N` | search in the diff or a buffer |
 | `Ctrl-o` | jump back |
 | `x` | close buffer |
 | `e` | open the current position in `$EDITOR` |
@@ -193,6 +195,8 @@ Press `?` anywhere for the keys of the current screen, grouped by section;
 | `M` | actions: labels, assignees, request a review, ready / draft, merge (merge commit, squash, rebase as the repo allows; uppercase: admin merge, bypassing branch protection), each confirmed with `y`; also on the issue page |
 | `a` | line, range or thread: ask Claude Code (revu started by `/revu`) |
 | your `[[commands]]` keys | run your custom commands |
+| `Esc` | back one step: range selection, diff to file list, buffer to diff, PR to home; it never quits revu |
+| `q` / `Q` | close the PR (quits revu when it is the last screen, e.g. from `/revu`) / quit revu |
 
 Comments are written in a box: `Ctrl-s` sends, `Esc` cancels, `Ctrl-o` moves
 the text to `$VISUAL` / `$EDITOR` (quit with `:cq`, a non-zero exit, to cancel).
