@@ -149,7 +149,7 @@ sends, and a crash shows the end of its error output.
 
 ## Keys
 
-Press `?` anywhere for the keys of the current screen, grouped by section;
+Press `?` anywhere for the keys of the current screen (test edit), grouped by section;
 `/` filters them by key or description, `Esc` closes.
 
 **Home**
