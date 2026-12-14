@@ -244,6 +244,14 @@ pub fn ago(ts: &str) -> String {
     }
 }
 
+/// "5m ago", or "just now" where `ago` says "now".
+pub fn ago_text(ts: &str) -> String {
+    match ago(ts) {
+        a if a == "now" => "just now".into(),
+        a => format!("{a} ago"),
+    }
+}
+
 fn parse_ts(ts: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| ts.get(r)?.parse::<i64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);

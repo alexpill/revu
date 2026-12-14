@@ -119,7 +119,7 @@ impl IssueScreen {
             Line::from(vec![state, " ".into(), d.title.clone().bold()]),
             Line::from(vec![
                 ui::login(&d.author).into(),
-                format!(" opened {} ago", ui::ago(&d.created_at)).dark_gray(),
+                format!(" opened {}", ui::ago_text(&d.created_at)).dark_gray(),
             ]),
         ];
         let labels: Vec<Span> = d
