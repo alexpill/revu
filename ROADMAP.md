@@ -5,11 +5,13 @@ the current version are listed at the end.
 
 ## Next
 
-- [ ] **Check the remaining review writes against a real PR.** Replies,
-      resolve/unresolve, range comments, submit (comment/approve/request
-      changes), discard and PR comments are implemented against the GitHub
-      GraphQL API but not exercised end to end yet. Viewed toggles, adding a
-      line comment to the pending review and deleting it have been.
+- [x] **Check the review writes against a real PR.** Line comments (both
+      sides), range comments, replies, deleting pending and published
+      comments, resolve/unresolve, submitting a review, discarding it and PR
+      comments all work end to end.
+- [ ] **Approve / request changes from a second account.** GitHub refuses
+      both on your own PR, so only that refusal (shown in the status bar)
+      has been checked.
 - [x] **CI for this repo**: `nix build` (with `cargo test`), `cargo clippy`
       and `cargo fmt --check` on push and pull requests.
 - [ ] **Binary cache** (Cachix, pushed from CI and declared in the flake's
@@ -102,11 +104,11 @@ Make buffers and the diff feel like Neovim, still without editing:
 
 - [ ] More motions: `e`/`ge`, `f`/`t`/`;`/`,`, `%`, `{`/`}` paragraphs in
       buffers, `H`/`M`/`L`, `zz`/`zt`/`zb`, counts (`5j`), marks and `''`.
-- [ ] `*` / `#` and `/` search in the diff too, with match highlighting.
+- [ ] `*` / `#`, and match highlighting for `/` (in the diff and the buffers).
 - [ ] Visual mode with yank to the system clipboard (`y`), line numbers
       and paths (`yp` for `path:line`).
 - [ ] Splits (diff + definition side by side) and window motions.
-- [ ] Folding, horizontal scrolling, soft wrap toggle.
+- [ ] Folding.
 - [ ] `:` command line (`:e path`, `:123`, `:q`) and configurable key maps.
 
 ## Dashboard and issues

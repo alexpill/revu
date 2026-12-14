@@ -50,8 +50,9 @@ pub enum Msg {
     /// A repo cloned by `Ctx::clone_repo`, with its path.
     Cloned(usize, Result<PathBuf>),
     Issue(Key, Result<IssueDetail>),
-    Pr(Key, Result<PrDetail>),
-    Files(Key, Result<(Vec<ChangedFile>, std::collections::HashMap<String, bool>)>),
+    /// With the number of the request (`PrScreen::loads`), to drop answers overtaken by a later one.
+    Pr(Key, u64, Result<PrDetail>),
+    Files(Key, u64, Result<(Vec<ChangedFile>, HashMap<String, bool>)>),
     Fetched(Key, Result<()>),
     /// All paths at the PR head.
     Tree(Key, Result<Vec<String>>),

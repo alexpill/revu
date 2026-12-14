@@ -250,6 +250,14 @@ impl FilesView {
     /// Next (or previous) unresolved thread, in this file then the next ones,
     /// wrapping; `false` when there is none.
     fn jump_thread(&mut self, forward: bool, threads: &[Thread]) -> bool {
+        let has_open = |i: usize| threads.iter().any(|t| !t.is_resolved && t.path == self.files[i].path);
+        // A file just selected has no rows until drawn (keys handled in a burst).
+        if self.rows.is_empty() && self.files.get(self.sel).is_some_and(|_| has_open(self.sel)) {
+            self.files[self.sel].folded = false;
+            self.focus_diff = true;
+            self.pending_thread = Some(forward);
+            return true;
+        }
         let starts = self.open_threads(threads);
         let here = if forward {
             starts.iter().find(|&&r| r > self.cursor)
@@ -263,7 +271,6 @@ impl FilesView {
             return true;
         }
         let n = self.files.len();
-        let has_open = |i: usize| threads.iter().any(|t| !t.is_resolved && t.path == self.files[i].path);
         let next = (1..=n)
             .map(|o| {
                 if forward {
@@ -1122,6 +1129,10 @@ mod tests {
         assert!(v.jump_thread(true, &threads));
         assert_eq!((v.sel, v.pending_thread), (1, Some(true)));
         assert!(!v.jump_thread(true, &[thread("a.rs", true)]));
+        // Rows not built yet: wait for them instead of skipping the file.
+        v.select(0);
+        assert!(v.jump_thread(true, &threads));
+        assert_eq!((v.sel, v.pending_thread), (0, Some(true)));
     }
 
     #[test]
