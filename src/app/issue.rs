@@ -1,8 +1,7 @@
 //! Issue page: description and comments.
 
-use super::actions;
-use super::ui;
 use super::{Action, Ctx, Key, Msg};
+use super::{actions, optimistic, ui};
 use crate::gh::{self, model::IssueDetail, mutation::Mutation};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -14,7 +13,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 pub const HELP: &[(&str, &str)] = &[
     ("j/k Ctrl-d/u", "scroll (PageUp/PageDown too)"),
     ("g/G", "top / bottom"),
-    ("C", "comment"),
+    ("C", "comment (or retry the one not sent)"),
     ("M", "actions: labels, assignees (confirmed first)"),
     ("o", "open in browser"),
     ("Ctrl-r", "refresh"),
@@ -24,7 +23,11 @@ pub const HELP: &[(&str, &str)] = &[
 
 pub struct IssueScreen {
     key: Key,
+    /// As fetched, then as shown: with the comments in flight added.
+    fetched: Option<IssueDetail>,
     detail: Option<Result<IssueDetail, String>>,
+    /// `Ctx::ops_version` when `detail` was laid.
+    laid: u64,
     scroll: u16,
 }
 
@@ -32,7 +35,9 @@ impl IssueScreen {
     pub fn open(key: Key, ctx: &mut Ctx) -> Self {
         let s = Self {
             key,
+            fetched: None,
             detail: None,
+            laid: 0,
             scroll: 0,
         };
         s.load(ctx);
@@ -40,14 +45,34 @@ impl IssueScreen {
     }
 
     fn load(&self, ctx: &mut Ctx) {
-        let key = self.key;
+        let (key, n) = (self.key, ctx.next_seq());
         let (owner, name) = ctx.owner_name(key.0);
-        ctx.spawn(move || Msg::Issue(key, gh::issue(&owner, &name, key.1)));
+        ctx.spawn(move || Msg::Issue(key, n, gh::issue(&owner, &name, key.1)));
+    }
+
+    /// Lays the comments in flight over the issue as fetched.
+    fn lay(&mut self, ctx: &Ctx) {
+        self.laid = ctx.ops_version();
+        if let Some(fetched) = &self.fetched {
+            let mut d = fetched.clone();
+            optimistic::apply_issue(&mut d, ctx.ops(self.key), &ctx.viewer);
+            self.detail = Some(Ok(d));
+        }
     }
 
     pub fn on_msg(&mut self, msg: Msg, ctx: &mut Ctx) -> Option<Msg> {
         match msg {
-            Msg::Issue(key, r) if key == self.key => self.detail = Some(r.map_err(|e| e.to_string())),
+            Msg::Issue(key, n, r) if key == self.key => match r {
+                Ok(d) => {
+                    ctx.loaded(key, n);
+                    self.fetched = Some(d);
+                    self.lay(ctx);
+                }
+                Err(e) => {
+                    self.fetched = None;
+                    self.detail = Some(Err(e.to_string()));
+                }
+            },
             Msg::Mutated(key, ..) if key == self.key => self.load(ctx),
             m => return Some(m),
         }
@@ -55,6 +80,9 @@ impl IssueScreen {
     }
 
     pub fn on_key(&mut self, k: KeyEvent, ctx: &mut Ctx) -> Action {
+        if self.laid != ctx.ops_version() {
+            self.lay(ctx);
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
             KeyCode::Char('q') => return Action::Pop,
@@ -87,7 +115,9 @@ impl IssueScreen {
                 }
             }
             KeyCode::Char('C') => {
-                if let Some(Ok(d)) = &self.detail {
+                if let Some(id) = ctx.failed_comment(self.key) {
+                    ctx.retry(id);
+                } else if let Some(Ok(d)) = &self.detail {
                     ctx.compose(self.key, &d.id, Mutation::Comment { body: String::new() });
                 }
             }
@@ -97,6 +127,9 @@ impl IssueScreen {
     }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
+        if self.laid != ctx.ops_version() {
+            self.lay(ctx);
+        }
         let title = format!("{} #{}", ctx.repo(self.key.0), self.key.1);
         let d = match &self.detail {
             None => {
@@ -141,7 +174,13 @@ impl IssueScreen {
         lines.push(ui::separator(width));
         lines.push(Line::default());
         for c in &d.comments.nodes {
-            lines.extend(ui::comment(&c.author, &c.created_at, "".into(), &c.body, &ctx.hl));
+            lines.extend(ui::comment(
+                &c.author,
+                &c.created_at,
+                ui::sync_badge(c.sync),
+                &c.body,
+                &ctx.hl,
+            ));
         }
         let lines: Vec<_> = lines.into_iter().flat_map(|l| ui::wrap_comment(l, width)).collect();
         self.scroll = self.scroll.min(lines.len().saturating_sub(1) as u16);

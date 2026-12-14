@@ -7,6 +7,7 @@ mod actions;
 mod help;
 mod issue;
 mod main_screen;
+mod optimistic;
 mod picker;
 mod pr;
 pub mod ui;
@@ -49,8 +50,9 @@ pub enum Msg {
     Activity(usize, Result<Activity>),
     /// A repo cloned by `Ctx::clone_repo`, with its path.
     Cloned(usize, Result<PathBuf>),
-    Issue(Key, Result<IssueDetail>),
-    /// With the number of the request (`PrScreen::loads`), to drop answers overtaken by a later one.
+    /// With the sequence number of the request (`Ctx::next_seq`).
+    Issue(Key, u64, Result<IssueDetail>),
+    /// With the sequence number of the request (`Ctx::next_seq`), to drop answers overtaken by a later one.
     Pr(Key, u64, Result<PrDetail>),
     Files(Key, u64, Result<(Vec<ChangedFile>, HashMap<String, bool>)>),
     Fetched(Key, Result<()>),
@@ -60,7 +62,8 @@ pub enum Msg {
     Worktree(Key, Result<PathBuf>),
     /// From the language server with this id (not counted as a background job).
     Lsp(i64, crate::lsp::Event),
-    Mutated(Key, Mutation, Result<()>),
+    /// With the id `Ctx::mutate` gave it.
+    Mutated(Key, u64, Mutation, Result<()>),
     /// (id, name) of a repo's labels or users, for the actions menu.
     Choices(Key, actions::Edit, Result<Vec<(String, String)>>),
 }
@@ -82,6 +85,8 @@ pub enum To {
         key: Key,
         pr_id: String,
         mutation: Mutation,
+        /// A failed op this draft retries: dropped once the draft is sent (or emptied).
+        retries: Option<u64>,
     },
     /// Claude Code, through the inbox file: the text after `context`.
     Claude { context: String },
@@ -161,6 +166,12 @@ pub struct Ctx {
     actions: Option<actions::Menu>,
     /// PRs whose review submit/discard is sent but not yet reloaded.
     pub submitting: Vec<Key>,
+    /// Numbers requests and writes, in the order they are made.
+    seq: u64,
+    /// Comment writes shown before GitHub has them (see `optimistic`).
+    ops: Vec<optimistic::Op>,
+    /// Bumped whenever `ops` change, so screens know to lay them again.
+    ops_version: u64,
 }
 
 impl Ctx {
@@ -172,28 +183,131 @@ impl Ctx {
         });
     }
 
+    pub fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Queues a write; comment ones show on screen right away.
     pub fn mutate(&mut self, key: Key, pr_id: &str, mutation: Mutation) {
         self.inflight += 1;
         if matches!(mutation, Mutation::Submit { .. } | Mutation::DiscardReview) {
             self.submitting.push(key);
         }
+        let id = self.next_seq();
+        if optimistic::shown(&mutation) {
+            self.ops.push(optimistic::Op {
+                id,
+                key,
+                pr_id: pr_id.to_string(),
+                mutation: mutation.clone(),
+                state: optimistic::State::Sending,
+                created_at: ui::now_ts(),
+            });
+            self.ops_version += 1;
+        }
         let _ = self.worker.send(Job {
+            id,
             key,
             pr_id: pr_id.to_string(),
             mutation,
         });
+    }
+
+    /// The writes not yet seen in a load of `key`, in the order sent.
+    pub fn ops(&self, key: Key) -> impl Iterator<Item = &optimistic::Op> {
+        self.ops.iter().filter(move |o| o.key == key)
+    }
+
+    pub fn ops_version(&self) -> u64 {
+        self.ops_version
+    }
+
+    /// Records how write `id` went: a failed one goes, unless it holds text to retry.
+    fn settle(&mut self, id: u64, ok: bool) {
+        let seq = self.next_seq();
+        if let Some(i) = self.ops.iter().position(|o| o.id == id) {
+            if ok {
+                self.ops[i].state = optimistic::State::Sent(seq);
+            } else if optimistic::kept(&self.ops[i].mutation) {
+                self.ops[i].state = optimistic::State::Failed;
+            } else {
+                self.ops.remove(i);
+            }
+            self.ops_version += 1;
+        }
+    }
+
+    /// A load of `key` asked for as request `seq` answered: the writes done before it are in it.
+    pub fn loaded(&mut self, key: Key, seq: u64) {
+        let before = self.ops.len();
+        self.ops
+            .retain(|o| o.key != key || !matches!(o.state, optimistic::State::Sent(s) if s < seq));
+        if self.ops.len() != before {
+            self.ops_version += 1;
+        }
+    }
+
+    /// Drops a failed comment; one still sending can't be called back.
+    pub fn drop_failed(&mut self, id: u64) {
+        match self.ops.iter().position(|o| o.id == id) {
+            Some(i) if self.ops[i].state == optimistic::State::Failed => {
+                self.ops.remove(i);
+                self.ops_version += 1;
+                self.info("dropped");
+            }
+            _ => self.info("still sending, try again in a moment"),
+        }
+    }
+
+    /// Reopens a failed comment in the compose box, to send it again (or drop it, emptied).
+    pub fn retry(&mut self, id: u64) {
+        let Some(op) = self.ops.iter().find(|o| o.id == id) else {
+            return;
+        };
+        if op.state != optimistic::State::Failed {
+            return self.info("still sending, try again in a moment");
+        }
+        let (key, pr_id, mutation) = (op.key, op.pr_id.clone(), op.mutation.clone());
+        let text = match &mutation {
+            Mutation::AddThread { body, .. } | Mutation::Reply { body, .. } | Mutation::Comment { body } => {
+                body.clone()
+            }
+            _ => String::new(),
+        };
+        self.draft_to(
+            To::GitHub {
+                key,
+                pr_id,
+                mutation,
+                retries: Some(id),
+            },
+            &text,
+        );
+    }
+
+    /// The latest failed top-level comment on `key`, if any.
+    pub fn failed_comment(&self, key: Key) -> Option<u64> {
+        self.ops(key)
+            .filter(|o| o.state == optimistic::State::Failed && matches!(o.mutation, Mutation::Comment { .. }))
+            .last()
+            .map(|o| o.id)
     }
 
     pub fn compose(&mut self, key: Key, pr_id: &str, mutation: Mutation) {
-        self.draft_to(To::GitHub {
-            key,
-            pr_id: pr_id.to_string(),
-            mutation,
-        });
+        self.draft_to(
+            To::GitHub {
+                key,
+                pr_id: pr_id.to_string(),
+                mutation,
+                retries: None,
+            },
+            "",
+        );
     }
 
-    fn draft_to(&mut self, to: To) {
-        let mut text = TextArea::default();
+    fn draft_to(&mut self, to: To, text: &str) {
+        let mut text = TextArea::new(text.lines().map(String::from).collect());
         text.set_wrap_mode(WrapMode::WordOrGlyph);
         text.set_cursor_line_style(ratatui::style::Style::new());
         self.draft = Some(Draft { to, text });
@@ -202,12 +316,25 @@ impl Ctx {
     /// Queues the comment or message; an empty one is dropped, except a review submit.
     fn send(&mut self, to: To, body: String) {
         match to {
+            To::GitHub { retries: Some(id), .. } if body.is_empty() => self.drop_failed(id),
             To::GitHub { mutation, .. } if body.is_empty() && !matches!(mutation, Mutation::Submit { .. }) => {
                 self.info("empty comment, cancelled")
             }
-            To::GitHub { key, pr_id, mutation } => {
+            To::GitHub {
+                key,
+                pr_id,
+                mutation,
+                retries,
+            } => {
+                if let Some(id) = retries {
+                    self.ops.retain(|o| o.id != id);
+                    self.ops_version += 1;
+                }
+                // Comments show their own "sending…".
+                if !optimistic::shown(&mutation) {
+                    self.info("sending…");
+                }
                 self.mutate(key, &pr_id, mutation.with_body(body));
-                self.info("sending…");
             }
             To::Claude { .. } if body.is_empty() => self.info("empty message, cancelled"),
             To::Claude { context } => match send_to_claude(&format!("{context}\n{body}")) {
@@ -234,7 +361,7 @@ impl Ctx {
         if std::env::var_os(CLAUDE_INBOX).is_none() {
             return self.error("start revu from Claude Code (/revu) to send it messages");
         }
-        self.draft_to(To::Claude { context });
+        self.draft_to(To::Claude { context }, "");
     }
 
     pub fn sender(&self) -> Sender<Msg> {
@@ -336,7 +463,7 @@ impl App {
         let (tx, rx) = channel();
         let done_tx = tx.clone();
         let worker = mutation::spawn_worker(move |job: Job<Key>, res| {
-            let _ = done_tx.send(Msg::Mutated(job.key, job.mutation, res));
+            let _ = done_tx.send(Msg::Mutated(job.key, job.id, job.mutation, res));
         });
         let links = config::links();
         let sources = cfg
@@ -362,6 +489,9 @@ impl App {
             draft: None,
             actions: None,
             submitting: Vec::new(),
+            seq: 0,
+            ops: Vec::new(),
+            ops_version: 0,
         };
         let single = pr.is_some();
         // With --pr the home screen is never shown: skip its search.
@@ -583,16 +713,17 @@ impl App {
                 }
                 return;
             }
-            Msg::Mutated(key, m, res) => {
+            Msg::Mutated(key, id, m, res) => {
                 if res.is_ok() {
                     self.main.on_mutated(key, &m);
                 }
+                self.ctx.settle(id, res.is_ok());
                 match &res {
                     Ok(()) if m.needs_reload() => self.ctx.info("saved"),
                     Ok(()) => {}
-                    Err(e) => self.ctx.error(format!("GitHub sync failed: {e}")),
+                    Err(e) => self.ctx.error(optimistic::failure(&m, e)),
                 }
-                Msg::Mutated(key, m, res)
+                Msg::Mutated(key, id, m, res)
             }
             m => m,
         };
@@ -651,6 +782,15 @@ impl App {
                 .unwrap_or_default()
                 .as_millis();
             right.push(format!("{} ", FRAMES[(ms / 80 % 10) as usize]).yellow());
+        }
+        let count = |s: optimistic::State| self.ctx.ops.iter().filter(|o| o.state == s).count();
+        match count(optimistic::State::Sending) {
+            0 => {}
+            n => right.push(format!("{n} sending ").yellow()),
+        }
+        match count(optimistic::State::Failed) {
+            0 => {}
+            n => right.push(format!("{n} not sent ").red()),
         }
         if let Some((s, err)) = &self.ctx.status {
             right.push(if *err { s.clone().red() } else { s.clone().green() });

@@ -208,6 +208,15 @@ pub fn comment(
     lines
 }
 
+/// "sending…" or "not sent" next to a comment written here; nothing once on GitHub.
+pub fn sync_badge(s: crate::gh::model::Sync) -> Span<'static> {
+    match s {
+        crate::gh::model::Sync::Synced => "".into(),
+        crate::gh::model::Sync::Sending => "sending…".yellow(),
+        crate::gh::model::Sync::Failed => "not sent".red().bold(),
+    }
+}
+
 /// Stable per-login color, so a change of speaker stands out in a thread.
 fn author_color(login: &str) -> Color {
     const PALETTE: [Color; 6] = [
@@ -250,6 +259,26 @@ pub fn ago_text(ts: &str) -> String {
         a if a == "now" => "just now".into(),
         a => format!("{a} ago"),
     }
+}
+
+/// The current time as GitHub writes it ("2026-11-04T10:00:00Z").
+pub fn now_ts() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let (days, secs) = (now.div_euclid(86400), now.rem_euclid(86400));
+    // civil_from_days (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (hh, mm, ss) = (secs / 3600, secs / 60 % 60, secs % 60);
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
 fn parse_ts(ts: &str) -> Option<i64> {
@@ -314,6 +343,13 @@ pub fn wrap_comment(mut line: Line<'static>, width: usize) -> Vec<Line<'static>>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn now_reads_back() {
+        let ts = super::now_ts();
+        assert_eq!(ts.len(), 20);
+        assert_eq!(super::ago(&ts), "now");
+    }
+
     #[test]
     fn wraps_words() {
         let lines = super::wrap(ratatui::text::Line::from("aaaa bbbb cccc dddddddddddddddddddddd"), 10);

@@ -6,8 +6,8 @@ mod files;
 
 use super::actions;
 use super::picker::{Picked, Picker};
-use super::ui;
 use super::{Action, Ctx, Key, Msg};
+use super::{optimistic, ui};
 use crate::gh::{self, model::PrDetail, mutation::Mutation};
 use crate::lsp;
 use anyhow::{Result, anyhow};
@@ -41,10 +41,13 @@ pub const HELP: &[(&str, &str)] = &[
     ("Space", "toggle viewed (and go to next unviewed)"),
     ("v", "start / cancel range selection"),
     ("c", "comment line or range (pending review)"),
-    ("r / R", "on a thread: reply / resolve toggle"),
-    ("D", "on a comment: delete it (pending or yours)"),
+    (
+        "r / R",
+        "on a thread: reply (retry a comment not sent) / resolve toggle",
+    ),
+    ("D", "on a comment: delete it (pending or yours), drop it if not sent"),
     ("S", "submit review: comment / approve / request changes"),
-    ("C", "comment on the PR"),
+    ("C", "comment on the PR (or retry the one not sent)"),
     ("a", "line, range or thread: ask Claude Code (run from /revu)"),
     ("", "code"),
     ("gd / gr / K", "definition / references / hover (language server)"),
@@ -128,11 +131,14 @@ const FIRST_BUFFER: usize = 2;
 
 pub struct PrScreen {
     key: Key,
+    /// As fetched, then as shown: with the comment writes in flight laid over it.
+    fetched: Option<PrDetail>,
     detail: Option<Result<PrDetail, String>>,
+    /// `Ctx::ops_version` when `detail` was laid.
+    laid: u64,
     files: Option<Result<FilesView, String>>,
-    /// Requests for `detail` and `files` sent so far, and the number of the one
-    /// shown for each: a reload answering after a later one (slow, retried) is stale.
-    loads: u64,
+    /// The request number of the `detail` and `files` shown: a reload
+    /// answering after a later one (slow, retried) is stale.
     shown: (u64, u64),
     buffers: Vec<Buffer>,
     tab: usize,
@@ -165,9 +171,10 @@ impl PrScreen {
     pub fn open(key: Key, ctx: &mut Ctx) -> Self {
         let mut s = Self {
             key,
+            fetched: None,
             detail: None,
+            laid: 0,
             files: None,
-            loads: 0,
             shown: (0, 0),
             buffers: Vec::new(),
             tab: 0,
@@ -198,20 +205,25 @@ impl PrScreen {
     }
 
     fn load(&mut self, ctx: &mut Ctx) {
-        let (key, n) = (self.key, self.next_load());
+        let (key, n) = (self.key, ctx.next_seq());
         let (owner, name) = ctx.owner_name(key.0);
         ctx.spawn(move || Msg::Pr(key, n, gh::pr(&owner, &name, key.1)));
     }
 
     fn load_files(&mut self, ctx: &mut Ctx) {
-        let (key, n) = (self.key, self.next_load());
+        let (key, n) = (self.key, ctx.next_seq());
         let (owner, name) = ctx.owner_name(key.0);
         ctx.spawn(move || Msg::Files(key, n, gh::pr_files(&owner, &name, key.1)));
     }
 
-    fn next_load(&mut self) -> u64 {
-        self.loads += 1;
-        self.loads
+    /// Lays the comment writes in flight over the PR as fetched.
+    fn lay(&mut self, ctx: &Ctx) {
+        self.laid = ctx.ops_version();
+        if let Some(fetched) = &self.fetched {
+            let mut d = fetched.clone();
+            optimistic::apply_pr(&mut d, ctx.ops(self.key), &ctx.viewer);
+            self.detail = Some(Ok(d));
+        }
     }
 
     fn detail(&self) -> Option<&PrDetail> {
@@ -506,7 +518,17 @@ impl PrScreen {
                 self.shown.0 = n;
                 // shortcut: a reload already in flight when S was pressed clears this early; fine, the next one is right.
                 ctx.submitting.retain(|k| *k != key);
-                self.detail = Some(r.map_err(|e| e.to_string()));
+                match r {
+                    Ok(d) => {
+                        ctx.loaded(key, n);
+                        self.fetched = Some(d);
+                        self.lay(ctx);
+                    }
+                    Err(e) => {
+                        self.fetched = None;
+                        self.detail = Some(Err(e.to_string()));
+                    }
+                }
             }
             Msg::Files(key, n, r) if key == self.key => {
                 self.shown.1 = n;
@@ -542,7 +564,7 @@ impl PrScreen {
                     b.loaded(r.map_err(|e| e.to_string()), &ctx.hl);
                 }
             }
-            Msg::Mutated(key, m, _) if key == self.key => {
+            Msg::Mutated(key, _, m, _) if key == self.key => {
                 if m.needs_reload() {
                     self.load(ctx);
                 }
@@ -553,6 +575,9 @@ impl PrScreen {
     }
 
     pub fn on_key(&mut self, k: KeyEvent, ctx: &mut Ctx) -> Action {
+        if self.laid != ctx.ops_version() {
+            self.lay(ctx);
+        }
         if self.hover.take().is_some() {
             return Action::None;
         }
@@ -660,7 +685,9 @@ impl PrScreen {
             }
             KeyCode::Char('S') => self.submit_menu = self.detail().is_some(),
             KeyCode::Char('C') => {
-                if let Some(d) = self.detail() {
+                if let Some(id) = ctx.failed_comment(self.key) {
+                    ctx.retry(id);
+                } else if let Some(d) = self.detail() {
                     let id = d.id.clone();
                     ctx.compose(self.key, &id, Mutation::Comment { body: String::new() });
                 }
@@ -739,6 +766,9 @@ impl PrScreen {
     }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
+        if self.laid != ctx.ops_version() {
+            self.lay(ctx);
+        }
         let [head, tabs_area, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         let repo = ctx.repo(self.key.0).to_string();

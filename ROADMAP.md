@@ -61,14 +61,11 @@ the current version are listed at the end.
 - [ ] Delete PR-level (issue) comments; review comments can be deleted already.
 - [x] Jump between unresolved threads (`(` `)`, across files).
 - [ ] Filter threads by author (e.g. hide or show only bot reviews).
-- [ ] **Optimistic comments, like the viewed toggle.** Adding, replying to,
-      deleting and resolving comments should update the screen at once
-      (a new comment shows as "sending", a deleted one disappears) while the
-      GitHub write runs in the background, instead of waiting for the PR to
-      reload. Show the sync state: a spinner or counter of writes in flight,
-      per-comment status (sending / failed), and on failure restore the
-      previous state with the error and a way to retry. Today these writes
-      wait for GitHub, then re-fetch the whole PR.
+- [x] Optimistic comments: adding, replying to, deleting and resolving
+      update the screen at once while the write runs in the background. New
+      comments show "sending…" (counted in the status bar); one not sent
+      stays, marked, to retry (`r` on it, `C` for a PR or issue comment) or
+      drop (`D`); a failed delete or resolve comes back, with the error.
 
 ## Pull request actions
 

@@ -2,7 +2,7 @@
 //! reviewers, assignees, labels and checks.
 
 use crate::app::ui::{self, DIM};
-use crate::gh::model::{PrDetail, Thread};
+use crate::gh::model::{PrDetail, Sync, Thread};
 use crate::highlight::Highlighter;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -79,7 +79,7 @@ fn timeline(d: &PrDetail, hl: &Highlighter) -> Vec<Line<'static>> {
     for c in &d.comments.nodes {
         items.push((
             &c.created_at,
-            ui::comment(&c.author, &c.created_at, "".into(), &c.body, hl),
+            ui::comment(&c.author, &c.created_at, ui::sync_badge(c.sync), &c.body, hl),
         ));
     }
     for r in &d.reviews.nodes {
@@ -122,10 +122,9 @@ pub fn thread(t: &Thread, hl: &Highlighter) -> Vec<(Option<usize>, Line<'static>
     let mut lines = vec![(None, Line::from(header))];
     if !t.is_resolved {
         for (i, c) in t.comments.nodes.iter().enumerate() {
-            let badge = if c.state == "PENDING" {
-                "pending".yellow()
-            } else {
-                "".into()
+            let badge = match c.sync {
+                Sync::Synced if c.state == "PENDING" => "pending".yellow(),
+                s => ui::sync_badge(s),
             };
             let comment = ui::comment(&c.author, &c.created_at, badge, &c.body, hl);
             lines.extend(comment.into_iter().map(|l| (Some(i), l)));
