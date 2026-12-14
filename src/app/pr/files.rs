@@ -1,10 +1,11 @@
 //! "Files changed": file list + diff with inline review threads.
 
 use super::{Outcome, conversation};
+use crate::app::optimistic::local_id;
 use crate::app::ui::{self, DIM, SELECTED};
 use crate::app::{Ctx, Key};
 use crate::diff::{self, DiffLine, Kind};
-use crate::gh::model::{ChangedFile, PrDetail, Thread};
+use crate::gh::model::{ChangedFile, PrDetail, Thread, ThreadComment};
 use crate::gh::mutation::Mutation;
 use crate::highlight::{Highlighter, StyledLine};
 use ratatui::Frame;
@@ -203,6 +204,21 @@ impl FilesView {
             Row::Thread(t, ..) => Some(*t),
             _ => None,
         }
+    }
+
+    /// The thread under the cursor, and its comment there (none on the header).
+    fn thread_here<'a>(&self, d: &'a PrDetail) -> Option<(&'a Thread, Option<&'a ThreadComment>)> {
+        let Row::Thread(t, c, _) = self.rows.get(self.cursor)? else {
+            return None;
+        };
+        let t = d.review_threads.nodes.get(*t)?;
+        Some((t, c.and_then(|c| t.comments.nodes.get(c))))
+    }
+
+    /// The write behind the comment or new thread under the cursor, while not on GitHub.
+    fn local_here(&self, d: &PrDetail) -> Option<u64> {
+        let (t, c) = self.thread_here(d)?;
+        c.and_then(|c| local_id(&c.id)).or_else(|| local_id(&t.id))
     }
 
     fn line_chars(&self) -> Vec<char> {
@@ -464,13 +480,15 @@ impl FilesView {
             KeyCode::Char('c') => self.comment(ctx, key, detail),
             KeyCode::Char('a') => self.ask_claude(ctx, key, detail),
             KeyCode::Char('r') => {
-                if let (Some(t), Some(d)) = (self.current_thread(), detail) {
-                    let thread_id = d.review_threads.nodes[t].id.clone();
+                let Some(d) = detail else { return Outcome::Handled };
+                if let Some(op) = self.local_here(d) {
+                    ctx.retry(op);
+                } else if let Some((t, _)) = self.thread_here(d) {
                     ctx.compose(
                         key,
                         &d.id,
                         Mutation::Reply {
-                            thread_id,
+                            thread_id: t.id.clone(),
                             body: String::new(),
                         },
                     );
@@ -478,8 +496,12 @@ impl FilesView {
             }
             KeyCode::Char('D') => self.ask_delete(ctx, detail),
             KeyCode::Char('R') => {
-                if let (Some(t), Some(d)) = (self.current_thread(), detail) {
-                    let t = &d.review_threads.nodes[t];
+                let Some(d) = detail else { return Outcome::Handled };
+                if let Some((t, _)) = self.thread_here(d) {
+                    if local_id(&t.id).is_some() {
+                        ctx.info("this thread isn't on GitHub yet");
+                        return Outcome::Handled;
+                    }
                     ctx.mutate(
                         key,
                         &d.id,
@@ -497,10 +519,12 @@ impl FilesView {
 
     /// Asks to confirm deleting the comment under the cursor.
     fn ask_delete(&mut self, ctx: &mut Ctx, detail: Option<&PrDetail>) {
-        let (Some(Row::Thread(t, Some(c), _)), Some(d)) = (self.rows.get(self.cursor), detail) else {
+        let Some((_, Some(comment))) = detail.and_then(|d| self.thread_here(d)) else {
             return ctx.info("put the cursor on a comment to delete it");
         };
-        let comment = &d.review_threads.nodes[*t].comments.nodes[*c];
+        if let Some(op) = local_id(&comment.id) {
+            return ctx.drop_failed(op);
+        }
         if !comment.viewer_can_delete {
             return ctx.error("you can only delete your own comments");
         }

@@ -91,6 +91,7 @@ impl Mutation {
 }
 
 pub struct Job<K> {
+    pub id: u64,
     pub key: K,
     pub pr_id: String,
     pub mutation: Mutation,

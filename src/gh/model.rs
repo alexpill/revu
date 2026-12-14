@@ -166,6 +166,17 @@ pub struct Comment {
     pub author: Option<Actor>,
     pub body: String,
     pub created_at: String,
+    #[serde(skip)]
+    pub sync: Sync,
+}
+
+/// Where a comment written here stands with GitHub; `Synced` for fetched ones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sync {
+    #[default]
+    Synced,
+    Sending,
+    Failed,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -202,6 +213,8 @@ pub struct ThreadComment {
     /// PENDING while part of an unsubmitted review.
     pub state: String,
     pub viewer_can_delete: bool,
+    #[serde(skip)]
+    pub sync: Sync,
 }
 
 #[derive(Debug, Clone, Deserialize)]
