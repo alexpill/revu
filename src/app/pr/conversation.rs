@@ -35,7 +35,13 @@ pub fn render(f: &mut Frame, area: Rect, d: &PrDetail, hl: &Highlighter, scroll:
         Line::from(vec![
             format!("+{}", d.additions).green(),
             format!(" -{}", d.deletions).red(),
-            format!(" · {} files · opened {} ago", d.changed_files, ui::ago(&d.created_at)).dark_gray(),
+            format!(
+                " · {} file{} · opened {}",
+                d.changed_files,
+                if d.changed_files == 1 { "" } else { "s" },
+                ui::ago_text(&d.created_at)
+            )
+            .dark_gray(),
         ]),
         Line::default(),
     ];
