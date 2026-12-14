@@ -12,13 +12,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 pub const HELP: &[(&str, &str)] = &[
-    ("j/k Ctrl-d/u", "scroll"),
+    ("j/k Ctrl-d/u", "scroll (PageUp/PageDown too)"),
     ("g/G", "top / bottom"),
     ("C", "comment"),
     ("M", "actions: labels, assignees (confirmed first)"),
     ("o", "open in browser"),
     ("Ctrl-r", "refresh"),
-    ("q / Esc", "back"),
+    ("Esc", "back (never quits)"),
+    ("q / Q", "close (quits when it's the last screen) / quit"),
 ];
 
 pub struct IssueScreen {
@@ -56,14 +57,18 @@ impl IssueScreen {
     pub fn on_key(&mut self, k: KeyEvent, ctx: &mut Ctx) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
-            KeyCode::Char('q') | KeyCode::Esc => return Action::Pop,
+            KeyCode::Char('q') => return Action::Pop,
+            KeyCode::Char('Q') => return Action::Quit,
+            KeyCode::Esc => return Action::Back,
             KeyCode::Char('?') => return Action::Help,
             KeyCode::Char('r') if ctrl => {
                 self.load(ctx);
                 ctx.refreshing();
             }
             KeyCode::Char('d') if ctrl => self.scroll += 15,
+            KeyCode::PageDown => self.scroll += 15,
             KeyCode::Char('u') if ctrl => self.scroll = self.scroll.saturating_sub(15),
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(15),
             KeyCode::Char('j') | KeyCode::Down => self.scroll += 1,
             KeyCode::Char('k') | KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Char('g') => self.scroll = 0,

@@ -9,7 +9,7 @@ use crate::gh::mutation::Mutation;
 use crate::highlight::{Highlighter, StyledLine};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-use ratatui::layout::{Margin, Position, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
@@ -104,6 +104,12 @@ pub struct FilesView {
     /// Start row of a visual (range) selection.
     anchor: Option<usize>,
     pending_g: bool,
+    /// `/` prompt being typed, and the last search.
+    input: Option<String>,
+    search: String,
+    /// Put the cursor on the first (`true`) or last unresolved thread once the
+    /// rows of the newly selected file are built.
+    pending_thread: Option<bool>,
     /// Comment awaiting `y` to be deleted.
     confirm_delete: Option<String>,
     /// Rows as last rendered, so keys act on what is on screen.
@@ -131,6 +137,9 @@ impl FilesView {
             code_w: 80,
             anchor: None,
             pending_g: false,
+            input: None,
+            search: String::new(),
+            pending_thread: None,
             confirm_delete: None,
             rows: Vec::new(),
             height: 20,
@@ -221,6 +230,97 @@ impl FilesView {
         }
     }
 
+    /// First row of each unresolved thread on screen.
+    fn open_threads(&self, threads: &[Thread]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut last = None;
+        for (r, row) in self.rows.iter().enumerate() {
+            let t = match row {
+                Row::Thread(t, ..) => Some(*t),
+                _ => None,
+            };
+            if t.is_some_and(|t| last != Some(t) && !threads[t].is_resolved) {
+                out.push(r);
+            }
+            last = t;
+        }
+        out
+    }
+
+    /// Next (or previous) unresolved thread, in this file then the next ones,
+    /// wrapping; `false` when there is none.
+    fn jump_thread(&mut self, forward: bool, threads: &[Thread]) -> bool {
+        let starts = self.open_threads(threads);
+        let here = if forward {
+            starts.iter().find(|&&r| r > self.cursor)
+        } else {
+            starts.iter().rev().find(|&&r| r < self.cursor)
+        };
+        self.focus_diff = true;
+        if let Some(&r) = here {
+            self.cursor = r;
+            self.scroll = r; // thread at the top of the view
+            return true;
+        }
+        let n = self.files.len();
+        let has_open = |i: usize| threads.iter().any(|t| !t.is_resolved && t.path == self.files[i].path);
+        let next = (1..=n)
+            .map(|o| {
+                if forward {
+                    (self.sel + o) % n
+                } else {
+                    (self.sel + n - o) % n
+                }
+            })
+            .find(|&i| has_open(i));
+        match next {
+            Some(i) if i == self.sel => {
+                // Only this file has some: wrap around in it.
+                if let Some(&r) = if forward { starts.first() } else { starts.last() } {
+                    self.cursor = r;
+                    self.scroll = r;
+                }
+            }
+            Some(i) => {
+                self.select(i);
+                self.files[i].folded = false;
+                self.pending_thread = Some(forward);
+            }
+            None => return false,
+        }
+        true
+    }
+
+    /// Next (or previous) diff line containing the search, case-insensitive, wrapping.
+    fn find(&mut self, forward: bool) {
+        let needle = self.search.to_lowercase();
+        let Some(f) = self.files.get(self.sel) else { return };
+        let n = self.rows.len();
+        if needle.is_empty() || n == 0 {
+            return;
+        }
+        let hit = (1..=n)
+            .map(|o| {
+                if forward {
+                    (self.cursor + o) % n
+                } else {
+                    (self.cursor + n - o) % n
+                }
+            })
+            .find_map(|r| match self.rows[r] {
+                Row::Line(i, 0) if f.lines[i].kind != Kind::Hunk => {
+                    let text = f.lines[i].text.replace('\t', "    ").to_lowercase();
+                    text.find(&needle).map(|b| (r, text[..b].chars().count()))
+                }
+                _ => None,
+            });
+        if let Some((r, col)) = hit {
+            self.cursor = r;
+            self.col = col;
+            self.hfree = false;
+        }
+    }
+
     /// (path, 0-based line, display column) on the PR head; `None` on removed lines.
     pub fn head_position(&self) -> Option<(String, u32, usize)> {
         let l = self.current_line()?;
@@ -234,6 +334,21 @@ impl FilesView {
             match (k.code, detail) {
                 (KeyCode::Char('y'), Some(d)) => ctx.mutate(key, &d.id, Mutation::DeleteComment { comment_id }),
                 _ => ctx.info("kept"),
+            }
+            return Outcome::Handled;
+        }
+        if let Some(input) = &mut self.input {
+            match k.code {
+                KeyCode::Esc => self.input = None,
+                KeyCode::Enter => {
+                    self.search = self.input.take().unwrap_or_default();
+                    self.find(true);
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char(c) => input.push(c),
+                _ => {}
             }
             return Outcome::Handled;
         }
@@ -290,6 +405,12 @@ impl FilesView {
             KeyCode::Tab => self.focus_diff = !self.focus_diff || self.hide_list,
             KeyCode::Char(']') => self.select(self.sel + 1),
             KeyCode::Char('[') => self.select(self.sel.saturating_sub(1)),
+            KeyCode::Char(c @ ('(' | ')')) => {
+                let threads = detail.map_or(&[][..], |d| &d.review_threads.nodes);
+                if !self.jump_thread(c == ')', threads) {
+                    ctx.info("no unresolved threads");
+                }
+            }
             KeyCode::Char(' ') => self.toggle_viewed(ctx, key, detail),
             KeyCode::Char('z') => {
                 if let Some(f) = self.files.get_mut(self.sel) {
@@ -309,7 +430,9 @@ impl FilesView {
             KeyCode::Char('j') | KeyCode::Down => self.move_cursor(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
             KeyCode::Char('d') if ctrl => self.move_cursor(self.height as isize / 2),
+            KeyCode::PageDown => self.move_cursor(self.height as isize / 2),
             KeyCode::Char('u') if ctrl => self.move_cursor(-(self.height as isize) / 2),
+            KeyCode::PageUp => self.move_cursor(-(self.height as isize) / 2),
             KeyCode::Char('h') | KeyCode::Left => self.col = self.col.saturating_sub(1),
             KeyCode::Char('l') | KeyCode::Right => {
                 self.col = (self.col + 1).min(self.line_chars().len().saturating_sub(1))
@@ -322,6 +445,9 @@ impl FilesView {
             KeyCode::Char('G') => self.cursor = self.rows.len().saturating_sub(1),
             KeyCode::Char('}') => self.jump_hunk(true),
             KeyCode::Char('{') => self.jump_hunk(false),
+            KeyCode::Char('/') => self.input = Some(String::new()),
+            KeyCode::Char('n') => self.find(true),
+            KeyCode::Char('N') => self.find(false),
             KeyCode::Char('K') => {
                 return self
                     .head_position()
@@ -461,6 +587,9 @@ impl FilesView {
 
     /// A file selects it (or focuses the diff if already selected); the diff moves the cursor there.
     pub fn on_click(&mut self, pos: Position) {
+        if self.input.is_some() {
+            return;
+        }
         self.confirm_delete = None;
         self.pending_g = false;
         if let Some(i) = ui::row_at(self.list_area, self.list.offset(), pos).filter(|&i| i < self.files.len()) {
@@ -642,8 +771,14 @@ impl FilesView {
             title.push("✓ viewed ".green());
         }
         let block = ui::block("", self.focus_diff).title(Line::from(title));
-        let inner = block.inner(area);
+        let mut inner = block.inner(area);
         f.render_widget(block, area);
+        if let Some(input) = &self.input {
+            let [code, prompt] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+            let line = Line::from(vec!["/".cyan(), input.clone().into(), "█".dark_gray()]);
+            f.render_widget(Paragraph::new(line), prompt);
+            inner = code;
+        }
 
         self.diff_area = inner;
         self.code_w = (inner.width as usize).saturating_sub(GUTTER).max(1);
@@ -664,6 +799,13 @@ impl FilesView {
             self.cursor = r;
         }
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        if let (Some(first), Some(d)) = (self.pending_thread.take(), detail) {
+            let starts = self.open_threads(&d.review_threads.nodes);
+            if let Some(&r) = if first { starts.first() } else { starts.last() } {
+                self.cursor = r;
+                self.scroll = r;
+            }
+        }
         if !self.wrap && !self.hfree && self.current_line().is_some() {
             let col = self.col.min(self.line_chars().len());
             if col < self.hscroll {
@@ -927,6 +1069,59 @@ mod tests {
         assert_eq!(text(slice(&spans, 2, 3)), "cde");
         assert_eq!(text(slice(&spans, 4, usize::MAX)), "ef");
         assert_eq!(text(slice(&spans, 9, 3)), "");
+    }
+
+    fn file(path: &str, patch: &str) -> FileEntry {
+        FileEntry {
+            path: path.into(),
+            prev: None,
+            status: "modified".into(),
+            additions: 0,
+            deletions: 0,
+            lines: diff::parse(patch),
+            has_patch: true,
+            viewed: false,
+            folded: false,
+            hl: None,
+        }
+    }
+
+    fn thread(path: &str, resolved: bool) -> Thread {
+        serde_json::from_value(serde_json::json!({
+            "id": "t", "isResolved": resolved, "isOutdated": false, "path": path,
+            "line": 1, "originalLine": 1, "diffSide": "RIGHT", "comments": { "nodes": [] },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn search_in_diff() {
+        let mut v = FilesView::new(vec![file("a.rs", "@@ -1,3 +1,3 @@\n foo\n-Bar\n+bar baz")]);
+        v.rows = (0..4).map(|i| Row::Line(i, 0)).collect();
+        v.search = "BAR".into();
+        v.find(true);
+        assert_eq!((v.cursor, v.col), (2, 0));
+        v.find(true);
+        assert_eq!((v.cursor, v.col), (3, 0));
+        v.find(true); // wraps around
+        assert_eq!(v.cursor, 2);
+        v.find(false);
+        assert_eq!(v.cursor, 3);
+    }
+
+    #[test]
+    fn jump_between_open_threads() {
+        let t = |i| Row::Thread(i, None, Line::default());
+        let mut v = FilesView::new(vec![file("a.rs", "@@ -1 +1 @@\n x"), file("b.rs", "@@ -1 +1 @@\n y")]);
+        let threads = [thread("a.rs", false), thread("a.rs", true), thread("b.rs", false)];
+        // Thread 0 spans two rows, thread 1 is resolved.
+        v.rows = vec![Row::Line(0, 0), t(0), t(0), Row::Line(1, 0), t(1)];
+        assert!(v.jump_thread(true, &threads));
+        assert_eq!((v.sel, v.cursor), (0, 1));
+        // None left in a.rs: on to b.rs, placed once its rows are built.
+        assert!(v.jump_thread(true, &threads));
+        assert_eq!((v.sel, v.pending_thread), (1, Some(true)));
+        assert!(!v.jump_thread(true, &[thread("a.rs", true)]));
     }
 
     #[test]

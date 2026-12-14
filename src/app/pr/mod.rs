@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 pub const HELP: &[(&str, &str)] = &[
     ("", "navigation"),
     ("1-9 H/L", "tabs: conversation, files, open buffers"),
-    ("j/k Ctrl-d/u g/G", "scroll / move"),
+    ("j/k Ctrl-d/u g/G", "scroll / move (PageUp/PageDown too)"),
     ("Tab", "files: switch list / diff"),
     ("Ctrl-e", "files: hide / show the list"),
     ("< > / drag border", "resize the panes"),
@@ -34,6 +34,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("click / wheel", "tab, file, cursor / scroll (sideways too)"),
     ("[ ]", "previous / next file"),
     ("{ }", "previous / next hunk"),
+    ("( )", "previous / next unresolved thread, across files"),
     ("h/l w/b 0/$", "move in line"),
     ("z", "unfold generated file"),
     ("", "review"),
@@ -49,7 +50,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("gd / gr / K", "definition / references / hover (language server)"),
     ("e", "open here in $EDITOR"),
     ("Ctrl-p", "open any file of the PR head"),
-    ("/ n N", "buffer: search"),
+    ("/ n N", "diff, buffer: search"),
     ("Ctrl-o", "jump back"),
     ("x", "close buffer"),
     ("", "comment box"),
@@ -60,11 +61,12 @@ pub const HELP: &[(&str, &str)] = &[
     ("M", "actions: labels, assignees, reviewers, draft, merge"),
     ("o", "open in browser"),
     ("Ctrl-r", "refresh"),
-    ("q / Esc", "back"),
+    ("Esc", "back: selection, diff → list, buffer → files, PR → home"),
+    ("q / Q", "close the PR (quits when it's the last screen) / quit"),
 ];
 
 /// Plain keys the PR screen uses on any tab; custom commands can't take them.
-pub const KEYS: &str = "123456789?qoeHLxSCMjkgGhlwb0$[]{} zvcarDRKnN/<>";
+pub const KEYS: &str = "123456789?qQoeHLxSCMjkgGhlwb0$[]{}() zvcarDRKnN/<>";
 
 const SUBMIT: &[(char, &str, Option<&str>)] = &[
     ('c', "comment", Some("COMMENT")),
@@ -614,7 +616,11 @@ impl PrScreen {
 
         let tabs = FIRST_BUFFER + self.buffers.len();
         match k.code {
-            KeyCode::Char('q') | KeyCode::Esc => return Action::Pop,
+            KeyCode::Char('q') => return Action::Pop,
+            KeyCode::Char('Q') => return Action::Quit,
+            // A buffer goes back to the diff, the rest to the screen underneath.
+            KeyCode::Esc if self.tab >= FIRST_BUFFER => self.tab = FILES_TAB,
+            KeyCode::Esc => return Action::Back,
             KeyCode::Char('?') => return Action::Help,
             KeyCode::Char('r') if ctrl => {
                 self.load(ctx);
@@ -663,7 +669,9 @@ impl PrScreen {
             KeyCode::Char(c) if !ctrl && ctx.cfg.commands.iter().any(|cmd| cmd.key == c) => self.run_command(c, ctx),
             _ if self.tab != 0 => {}
             KeyCode::Char('d') if ctrl => self.conv_scroll += 15,
+            KeyCode::PageDown => self.conv_scroll += 15,
             KeyCode::Char('u') if ctrl => self.conv_scroll = self.conv_scroll.saturating_sub(15),
+            KeyCode::PageUp => self.conv_scroll = self.conv_scroll.saturating_sub(15),
             KeyCode::Char('j') | KeyCode::Down => self.conv_scroll += 1,
             KeyCode::Char('k') | KeyCode::Up => self.conv_scroll = self.conv_scroll.saturating_sub(1),
             KeyCode::Char('g') => self.conv_scroll = 0,

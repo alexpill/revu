@@ -95,7 +95,10 @@ pub struct Draft {
 pub enum Action {
     None,
     Push(Screen),
+    /// `q`: close the screen, and quit from the last one.
     Pop,
+    /// `Esc`: back to the screen underneath, never out of revu.
+    Back,
     Quit,
     Help,
 }
@@ -524,6 +527,13 @@ impl App {
             Action::Pop => {
                 if self.stack.pop().is_none() || (self.single && self.stack.is_empty()) {
                     self.quit = true;
+                }
+            }
+            Action::Back => {
+                if self.stack.len() > 1 || (!self.single && !self.stack.is_empty()) {
+                    self.stack.pop();
+                } else {
+                    self.ctx.info("q to quit");
                 }
             }
             Action::Quit => self.quit = true,

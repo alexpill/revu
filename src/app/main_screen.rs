@@ -19,7 +19,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("", "navigation"),
     ("1-3 H/L Tab", "tabs: activity, pull requests, issues"),
     ("v", "view: involving me / pinned repos / everything you can access"),
-    ("j/k g/G", "move"),
+    ("j/k Ctrl-d/u g/G", "move"),
     ("Enter", "open PR / issue, or fold a repo"),
     ("click / wheel", "select (again to open) / move"),
     ("", "filters"),
@@ -31,7 +31,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("o", "open in browser"),
     ("M", "actions: labels, assignees, reviewers, draft, merge"),
     ("Ctrl-r", "refresh"),
-    ("q", "quit"),
+    ("Esc", "clear the text filter"),
+    ("q / Q", "quit"),
 ];
 
 const TABS: [&str; 3] = ["activity", "pull requests", "issues"];
@@ -308,6 +309,10 @@ impl MainScreen {
         self.lines(ctx).into_iter().nth(sel)
     }
 
+    fn half_page(&self) -> usize {
+        (self.table_area.height as usize / 2).max(1)
+    }
+
     fn move_to(&mut self, row: usize, ctx: &Ctx) {
         let n = self.lines(ctx).len();
         self.sel.select(Some(row.min(n.saturating_sub(1))));
@@ -334,8 +339,9 @@ impl MainScreen {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let row = self.sel.selected().unwrap_or(0);
         match k.code {
-            KeyCode::Char('q') => return Action::Quit,
-            KeyCode::Esc => self.text.clear(),
+            KeyCode::Char('q' | 'Q') => return Action::Quit,
+            KeyCode::Esc if !self.text.is_empty() => self.text.clear(),
+            KeyCode::Esc => ctx.info("q to quit"),
             KeyCode::Char('?') => return Action::Help,
             KeyCode::Char('r') if ctrl => {
                 self.load(ctx);
@@ -354,6 +360,10 @@ impl MainScreen {
             }
             KeyCode::Char('j') | KeyCode::Down => self.move_to(row + 1, ctx),
             KeyCode::Char('k') | KeyCode::Up => self.move_to(row.saturating_sub(1), ctx),
+            KeyCode::Char('d') if ctrl => self.move_to(row + self.half_page(), ctx),
+            KeyCode::PageDown => self.move_to(row + self.half_page(), ctx),
+            KeyCode::Char('u') if ctrl => self.move_to(row.saturating_sub(self.half_page()), ctx),
+            KeyCode::PageUp => self.move_to(row.saturating_sub(self.half_page()), ctx),
             KeyCode::Char('g') => self.move_to(0, ctx),
             KeyCode::Char('G') => self.move_to(usize::MAX, ctx),
             KeyCode::Char('f') => {
